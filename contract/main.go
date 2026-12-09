@@ -66,3 +66,19 @@ func SdkProbe(a *string) *string {
 	out := hash + "|" + kind + "|" + strconv.FormatUint(counter, 10) + "|" + ephem
 	return &out
 }
+
+// authprobe demonstrates the ONLY safe way to authorize a state change: it
+// returns the caller when the call carries that caller's active authority, and
+// aborts when the call was signed with a posting key only.
+//
+// `msg.caller` alone is not an authorization: the node fills it in from
+// required_posting_auths when no active auth is present, so a dApp holding a
+// user's posting key would otherwise pass. See sdk/auth.go for the full story.
+// This is a template demo — in a real contract, call sdk.RequireActiveCaller()
+// at the top of every entrypoint that writes state or moves value.
+//
+//go:wasmexport authprobe
+func AuthProbe(_ *string) *string {
+	caller := sdk.RequireActiveCaller()
+	return &caller
+}
