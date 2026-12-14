@@ -88,3 +88,47 @@ Read-only entrypoints may use `Env.Caller` freely. `test/active_caller_test.go`
 proves both directions against the pinned node — an active call succeeds, a
 posting-only call aborts — and asserts *why* it failed, so it cannot pass by
 accident.
+### Measuring RC: the harness charges the old write price
+
+A contract's RC is mostly storage, and the harness does **not** price storage the
+way the chain does unless you tell it to. `ContractTest.IoWriteRcCost` defaults to
+zero, which the harness reads as the pre-0.15.0 price of **19 RC per new stored
+byte**. Consensus 0.15.0 cut that to **1 RC**, and mainnet is long past the line,
+so a suite left on the default measures RC the chain no longer asks for — and
+bumping the `replace vsc-node` pin on its own changes nothing, because the default
+does not depend on the node's version.
+
+Any test whose numbers you intend to publish, or to size an `rc_limit` from, wants
+both of these:
+
+```go
+ct := test_utils.NewContractTest()
+ct.IoWriteRcCost = params.WRITE_IO_GAS_RC_COST_V0_15 // 1 RC per new stored byte
+ct.RcChargeCapped = true                             // charge <= min(payer RC, rc_limit)
+```
+
+Two things follow from how the price works. `ioGas` charges read and *rewritten*
+bytes at the read price and only genuinely new bytes at the write price, so the cut
+reaches values that grow — properties, URIs, stored config — and leaves counters
+that are overwritten in place, such as balances and supply, exactly where they
+were. And every call pays a 100 RC minimum, so a cheap action can fall below the
+floor and stop varying at all.
+
+One note if you copy this template into a contract you will deploy: the contract
+repos floor `go.mod`'s `go` directive to 1.25.0, so deployed bytecode can be
+reproduced from the commit alone, and raise it to the 1.25.7 the node dependency
+wants only locally when running tests. This repo declares 1.25.7 because nothing
+here is deployed. The directive does not reach the bytecode either way.
+
+Two caps bound a call from above, neither of them `rc_limit`:
+
+| cap | from | counts |
+| --- | --- | --- |
+| `params.MAX_TX_COMPUTE_RC` (3,000) | 0.19.0 | WebAssembly instructions only, host calls excluded |
+| `params.MAX_SLOT_CALL_RC` (15,000) | 0.20.0 | a slot's user calls together, at real `RcUsed`, storage included |
+
+The slot budget is the one that surprises people. The first call of a slot always
+runs, however big, but a call that uses the whole budget leaves every later user
+contract call in that block refused with `slot_call_budget_used` and charged
+100 RC. The harness's `Call` path applies neither cap, so a suite that passes here
+says nothing about either.
